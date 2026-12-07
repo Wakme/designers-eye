@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>设计师之眼 · Designer's Eye 抽卡训练室</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231C1917'/%3E%3Cpath d='M5 16C8.5 10.5 12.2 8.5 16 8.5C19.8 8.5 23.5 10.5 27 16C23.5 21.5 19.8 23.5 16 23.5C12.2 23.5 8.5 21.5 5 16Z' stroke='%23F6F4EF' stroke-width='2' fill='none'/%3E%3Ccircle cx='16' cy='16' r='3.5' fill='%23C2410C'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/styles.css?v=4">
-  <link rel="stylesheet" href="/specimens.css?v=4">
+  <link rel="stylesheet" href="./styles.css?v=5">
+  <link rel="stylesheet" href="./specimens.css?v=5">
 </head>
 <body>
   <header class="topbar">
@@ -36,8 +36,8 @@
       <div class="topbar-actions">
         <button type="button" class="btn btn-ghost btn-sm" id="openUploadBtn">+ 上传截图卡</button>
         <button type="button" class="btn btn-ink btn-sm" id="syncBtn" title="从本地 data/reviews.json 拉取最新评分">
-          <span class="sync-dot" aria-hidden="true"></span>
-          刷新评分
+          <span class="sync-dot" id="syncDot" aria-hidden="true"></span>
+          <span id="syncBtnLabel">刷新评分</span>
         </button>
       </div>
     </div>
@@ -50,7 +50,7 @@
         <div class="deck-hero-copy">
           <div class="eyebrow">THE NON-DESIGNER'S DESIGN BOOK · 实战训练</div>
           <h1 class="hero-title">抽一张卡，用设计师的眼睛<br>找出页面里说不清的“别扭”。</h1>
-          <p class="hero-desc">
+          <p class="hero-desc" id="heroDesc">
             用<strong>眯眼模糊</strong>数视觉停顿，拖<strong>参考线</strong>查隐形对齐轴，拿<strong>红笔打点</strong>写下诊断与改稿方案。提交后自动保存到本地，回聊天说一句「给我评分」即可收到逐项打分与蓝笔批注。
           </p>
 
@@ -292,21 +292,22 @@
 
             <div class="notebook-footer">
               <button type="submit" class="btn btn-primary btn-block" id="submitCritiqueBtn">提交作答 · 保存待评分</button>
-              <p class="save-note">自动写入 <code>data/PENDING_REVIEW.md</code>，提交解锁对照稿。</p>
+              <p class="save-note" id="saveNoteText">自动写入 <code>data/PENDING_REVIEW.md</code>，提交解锁对照稿。</p>
             </div>
           </form>
 
           <!-- Post-submit confirmation banner -->
           <div class="submitted-panel" id="submittedPanel" hidden>
             <div class="submitted-stamp">SAVED · 等待 AI 评分</div>
-            <h4>作答已保存到本地工作区</h4>
-            <p>你可以继续多抽几张一起批改，或者直接回聊天窗口发一句：</p>
+            <h4 id="submittedPanelTitle">作答已保存到本地工作区</h4>
+            <p id="submittedPanelDesc">你可以继续多抽几张一起批改，或者直接回聊天窗口发一句：</p>
             <div class="copy-prompt-box">
               <code id="copyPromptText"></code>
               <button type="button" class="btn btn-ink btn-sm" id="copyPromptBtn">复制</button>
             </div>
             <div class="submitted-actions">
               <button type="button" class="btn btn-primary" id="afterSubmitNextBtn">再抽下一张</button>
+              <button type="button" class="btn btn-outline" id="afterSubmitImportBtn" hidden>导入 AI 评分</button>
               <button type="button" class="btn btn-outline" id="afterSubmitEditBtn">修改这份作答</button>
               <button type="button" class="btn btn-ghost" id="afterSubmitHistoryBtn">去看评分册</button>
             </div>
@@ -327,6 +328,7 @@
         </div>
         <div class="history-head-actions">
           <button type="button" class="btn btn-outline btn-sm" id="copyBatchPromptBtn">复制批量评分口令</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="exportBackupBtn" hidden>导出备份</button>
         </div>
       </div>
 
@@ -338,7 +340,7 @@
         <div class="breakdown-card">
           <div class="card-kicker">各专题进度与均分</div>
           <div class="category-bars" id="categoryBars"></div>
-          <div class="workflow-tip">
+          <div class="workflow-tip" id="workflowTip">
             <strong>评分闭环：</strong>提交作答 → 写入 <code>data/PENDING_REVIEW.md</code> → 聊天说「给我评分」→ AI 回写 <code>data/reviews.json</code> → 切回本页自动显示分数与蓝笔标注。
           </div>
         </div>
@@ -376,7 +378,7 @@
               </svg>
             </div>
             <div><strong>点击选择图片</strong>，或把截图拖到这里（也支持 Cmd+V 粘贴）</div>
-            <div class="dropzone-sub">支持 PNG / JPG / WebP，原图会保存在 <code>data/uploads/</code> 供 AI 直接看图评分</div>
+            <div class="dropzone-sub" id="uploadStorageNote">支持 PNG / JPG / WebP，原图会保存在 <code>data/uploads/</code> 供 AI 直接看图评分</div>
           </div>
           <img id="uploadPreviewImg" class="dropzone-preview" alt="上传预览" hidden>
         </div>
@@ -417,9 +419,34 @@
     </div>
   </div>
 
+  <!-- ==================== MODAL: IMPORT AI REVIEW JSON ==================== -->
+  <div class="modal-backdrop" id="importReviewModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="importModalTitle">
+      <div class="modal-head">
+        <div>
+          <div class="eyebrow">AI CRITIQUE IMPORT</div>
+          <h3 id="importModalTitle">导入 AI 评分 JSON</h3>
+        </div>
+        <button type="button" class="icon-close" id="closeImportBtn" aria-label="关闭">×</button>
+      </div>
+      <form id="importReviewForm" class="modal-body">
+        <p class="import-desc">把 AI 回复的整段内容（或其中的 JSON 代码块）直接粘贴在下方，支持单条评分或批量评分自动解析并写入评分册。</p>
+        <div class="field-group">
+          <label class="field-label" for="importJsonInput">粘贴 AI 回复 / JSON</label>
+          <textarea class="textarea import-textarea" id="importJsonInput" rows="8" placeholder='例如：{ "submissionId": "sub-...", "score": 88, "rank": "A", "verdict": "...", "dimensions": { ... }, "strengths": [...], "missed": [...], "aiPins": [...] }'></textarea>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" id="pasteImportBtn">从剪贴板粘贴</button>
+          <button type="button" class="btn btn-ghost" id="cancelImportBtn">取消</button>
+          <button type="submit" class="btn btn-primary" id="confirmImportBtn">解析并写入评分册</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="/app.js?v=4"></script>
+  <script type="module" src="./app.js?v=5"></script>
 </body>
 </html>

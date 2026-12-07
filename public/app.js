@@ -1,4 +1,10 @@
-import { BUILTIN_CARDS, CATEGORIES, PRINCIPLES, getCategoryMeta, getPrincipleMeta } from './cards.js?v=4';
+import { BUILTIN_CARDS, CATEGORIES, PRINCIPLES, getCategoryMeta, getPrincipleMeta } from './cards.js?v=5';
+
+const LS_KEYS = {
+  submissions: 'designers_eye_v1_submissions',
+  reviews: 'designers_eye_v1_reviews',
+  customCards: 'designers_eye_v1_custom_cards',
+};
 
 const NATURAL_WIDTHS = {
   'frame-bizcard': 470,
@@ -20,6 +26,7 @@ const DIM_META = [
 
 const state = {
   view: 'deck',
+  storageMode: 'server', // 'server' (Node backend) | 'local' (static browser localStorage)
   submissions: [],
   reviews: {},
   customCards: [],
@@ -180,35 +187,157 @@ function formatDateTime(iso) {
   }
 }
 
-// ==================== API ====================
+// ==================== STORAGE & API (DUAL-MODE) ====================
+function readLs(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeLs(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (err) {
+    throw new Error('浏览器本地存储空间不足，请先导出备份或删除部分旧截图卡');
+  }
+}
+
+function makeLocalId(prefix) {
+  const stamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
+  const rand = Math.random().toString(16).slice(2, 6);
+  return `${prefix}-${stamp}-${rand}`;
+}
+
+function compressImageDataUrl(dataUrl, maxDim = 1280, quality = 0.84) {
+  return new Promise((resolve) => {
+    if (!dataUrl || dataUrl.length < 350_000) return resolve(dataUrl);
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return resolve(dataUrl);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      try {
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
+function applyStorageModeUI() {
+  const isLocal = state.storageMode === 'local';
+  const syncBtn = $('syncBtn');
+  const syncLabel = $('syncBtnLabel');
+  const syncDot = $('syncDot');
+  if (syncLabel) syncLabel.textContent = isLocal ? '导入评分' : '刷新评分';
+  if (syncDot) syncDot.classList.toggle('is-local', isLocal);
+  if (syncBtn) {
+    syncBtn.title = isLocal
+      ? '粘贴 AI 返回的评分 JSON 写入评分册'
+      : '从本地 data/reviews.json 拉取最新评分';
+  }
+
+  const heroDesc = $('heroDesc');
+  if (heroDesc && isLocal) {
+    heroDesc.innerHTML = '用<strong>眯眼模糊</strong>数视觉停顿，拖<strong>参考线</strong>查隐形对齐轴，拿<strong>红笔打点</strong>写下诊断与改稿方案。记录保存在本机浏览器，提交后一键复制给任意 AI 评分，再点右上角<strong>「导入评分」</strong>即可生成雷达图与蓝笔批注。';
+  }
+
+  const saveNote = $('saveNoteText');
+  if (saveNote) {
+    saveNote.innerHTML = isLocal
+      ? '保存在本机浏览器，提交后解锁对照稿并复制给 AI 评分。'
+      : '自动写入 <code>data/PENDING_REVIEW.md</code>，提交解锁对照稿。';
+  }
+
+  const workflowTip = $('workflowTip');
+  if (workflowTip) {
+    workflowTip.innerHTML = isLocal
+      ? '<strong>在线评分闭环：</strong>提交作答 → 一键复制完整作答给 AI → AI 输出评分 JSON → 点右上角「导入评分」粘贴 → 立即生成分数、雷达图与蓝笔标注。'
+      : '<strong>评分闭环：</strong>提交作答 → 写入 <code>data/PENDING_REVIEW.md</code> → 聊天说「给我评分」→ AI 回写 <code>data/reviews.json</code> → 切回本页自动显示分数与蓝笔标注。';
+  }
+
+  const uploadNote = $('uploadStorageNote');
+  if (uploadNote) {
+    uploadNote.innerHTML = isLocal
+      ? '支持 PNG / JPG / WebP，压缩后保存在本机浏览器存储中（请 AI 评分时记得顺手把原图一并发过去）'
+      : '支持 PNG / JPG / WebP，原图会保存在 <code>data/uploads/</code> 供 AI 直接看图评分';
+  }
+
+  const batchBtn = $('copyBatchPromptBtn');
+  if (batchBtn) batchBtn.textContent = isLocal ? '复制全部待评分给 AI' : '复制批量评分口令';
+
+  const exportBtn = $('exportBackupBtn');
+  if (exportBtn) exportBtn.hidden = !isLocal;
+
+  const afterImportBtn = $('afterSubmitImportBtn');
+  if (afterImportBtn) afterImportBtn.hidden = !isLocal;
+}
+
+function hydrateState(nextSubs, nextReviews, nextCustom, forceRender = false) {
+  const sig = JSON.stringify({ s: nextSubs, r: nextReviews, c: nextCustom });
+  const changed = sig !== state.lastStateSig;
+  state.submissions = nextSubs;
+  state.reviews = nextReviews;
+  state.customCards = nextCustom;
+  state.lastStateSig = sig;
+
+  if (changed || forceRender) {
+    renderHeaderBadges();
+    renderDeckView();
+    if (state.view === 'history') renderHistoryView();
+    if (state.view === 'studio' && state.viewingSubmissionId) {
+      renderStudioReviewPanel();
+      renderPinsLayer();
+    }
+  }
+}
+
+function loadLocalState(forceRender = false) {
+  const nextSubs = readLs(LS_KEYS.submissions, []);
+  const nextReviews = readLs(LS_KEYS.reviews, {});
+  const nextCustom = readLs(LS_KEYS.customCards, []);
+  hydrateState(
+    Array.isArray(nextSubs) ? nextSubs : [],
+    nextReviews && typeof nextReviews === 'object' ? nextReviews : {},
+    Array.isArray(nextCustom) ? nextCustom : [],
+    forceRender
+  );
+}
+
 async function fetchState(silent = false) {
+  if (state.storageMode === 'local') {
+    loadLocalState(!silent);
+    return;
+  }
   try {
     const prevReviewed = Object.keys(state.reviews).length;
-    const res = await fetch('/api/state', { cache: 'no-store' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const res = await fetch('./api/state', { cache: 'no-store' });
+    const ct = res.headers.get('content-type') || '';
+    if (!res.ok || !ct.includes('application/json')) {
+      throw Object.assign(new Error('STATIC_FALLBACK'), { isStaticFallback: true });
+    }
     const data = await res.json();
     const nextSubs = Array.isArray(data.submissions) ? data.submissions : [];
     const nextReviews = data.reviews && typeof data.reviews === 'object' ? data.reviews : {};
     const nextCustom = Array.isArray(data.customCards) ? data.customCards : [];
-    const sig = JSON.stringify({ s: nextSubs, r: nextReviews, c: nextCustom });
-    const changed = sig !== state.lastStateSig;
-
-    state.submissions = nextSubs;
-    state.reviews = nextReviews;
-    state.customCards = nextCustom;
-    state.lastStateSig = sig;
+    applyStorageModeUI();
+    hydrateState(nextSubs, nextReviews, nextCustom, !silent);
 
     const nowReviewed = Object.keys(state.reviews).length;
-    if (changed || !silent) {
-      renderHeaderBadges();
-      renderDeckView();
-      if (state.view === 'history') renderHistoryView();
-      if (state.view === 'studio' && state.viewingSubmissionId) {
-        renderStudioReviewPanel();
-        renderPinsLayer();
-      }
-    }
-
     if (!silent) {
       if (nowReviewed > prevReviewed) {
         showToast(`发现 ${nowReviewed - prevReviewed} 份新评分！`);
@@ -217,6 +346,13 @@ async function fetchState(silent = false) {
       }
     }
   } catch (err) {
+    if (err?.isStaticFallback || !state.lastStateSig) {
+      state.storageMode = 'local';
+      applyStorageModeUI();
+      loadLocalState(true);
+      if (!silent) showToast('已切换到在线静态模式（数据保存在本机浏览器）');
+      return;
+    }
     if (!silent) showToast(`同步失败：${err.message}`);
   }
 }
@@ -1066,7 +1202,61 @@ function renderPrincipleGrid() {
   });
 }
 
+function formatSubmissionForAiPrompt(sub) {
+  const pLabels = (sub.principles || [])
+    .map((c) => {
+      const m = getPrincipleMeta(c);
+      return `${m.label}(${m.code})`;
+    })
+    .join('、') || '未选择';
+  const lines = [
+    `### [${sub.cardCode}] ${sub.cardTitle}`,
+    `- Submission ID: \`${sub.id}\``,
+    `- 类型/分类: ${sub.cardType === 'custom' ? '用户上传截图（请结合我附上的原图）' : '内置训练卡'} · ${sub.categoryLabel || ''} · ${sub.difficulty || ''}`,
+    sub.cardContext ? `- 卡片背景: ${sub.cardContext}` : '',
+    `- 辅助观察: ${[sub.usedSquint ? '眯眼模式' : '', sub.usedGuides ? '参考线/网格' : '', sub.usedHint ? '看过提示' : ''].filter(Boolean).join('、') || '无'}${sub.durationSec ? `（用时 ${sub.durationSec} 秒）` : ''}`,
+    `- 视线停顿次数: ${sub.visualStops || '未填'}`,
+    `- 第一眼落点: ${sub.firstFocus || '未填'}`,
+    `- 判断违背的原则: ${pLabels}`,
+    sub.pins?.length
+      ? `- 红笔标注点（相对左上角 0–100%）:\n${sub.pins.map((p, i) => `  ${i + 1}. (${Number(p.x).toFixed(1)}%, ${Number(p.y).toFixed(1)}%) — ${p.note || '（仅打点）'}`).join('\n')}`
+      : '- 红笔标注点: 无',
+    `- 问题诊断: ${sub.diagnosis || '（未填）'}`,
+    `- 改稿方案: ${sub.redesignPlan || '（未填）'}`,
+  ].filter(Boolean);
+
+  if (sub.rubricSnapshot?.keyIssues?.length) {
+    lines.push('- 内置参考要点（仅供灵活对照）:');
+    if (sub.rubricSnapshot.idealStops) lines.push(`  - 参考停顿: ${sub.rubricSnapshot.idealStops}`);
+    sub.rubricSnapshot.keyIssues.forEach((it, idx) => {
+      const loc = it.pos ? ` (${it.pos.x}%, ${it.pos.y}%)` : '';
+      lines.push(`  - ${idx + 1}. ${it.title}${loc}：${it.detail}`);
+    });
+  }
+  return lines.join('\n');
+}
+
+function buildStaticAiPrompt(subs) {
+  const isBatch = subs.length > 1;
+  const schemaExample = isBatch
+    ? `\`\`\`json\n{\n  "${subs[0].id}": {\n    "submissionId": "${subs[0].id}",\n    "score": 86,\n    "rank": "A",\n    "verdict": "一句话总评",\n    "dimensions": { "observation": 18, "principles": 17, "reasoning": 17, "redesign": 18, "coverage": 16 },\n    "strengths": ["看准的点1"],\n    "missed": ["漏掉或可深挖的点1"],\n    "tip": "下次练习建议",\n    "aiPins": [{ "x": 50, "y": 40, "note": "蓝笔补充标注说明" }]\n  }\n}\n\`\`\``
+    : `\`\`\`json\n{\n  "submissionId": "${subs[0].id}",\n  "score": 86,\n  "rank": "A",\n  "verdict": "一句话总评",\n  "dimensions": { "observation": 18, "principles": 17, "reasoning": 17, "redesign": 18, "coverage": 16 },\n  "strengths": ["看准的点1"],\n  "missed": ["漏掉或可深挖的点1"],\n  "tip": "下次练习建议",\n  "aiPins": [{ "x": 50, "y": 40, "note": "蓝笔补充标注说明" }]\n}\n\`\`\``;
+
+  return [
+    `请根据《写给大家看的设计书》P·A·R·C 四大原则，为我的「设计师之眼」训练作答打分（共 ${subs.length} 份）。`,
+    `五维评分每项 0–20 分（总分 0–100）：observation(观察敏锐)、principles(原则判断)、reasoning(归因深度)、redesign(改稿可行)、coverage(问题覆盖)；等级：S(90–100)、A(80–89)、B(65–79)、C(<65)。`,
+    '',
+    ...subs.map(formatSubmissionForAiPrompt),
+    '',
+    '请先给我简明中文点评，并在回复末尾附上**可直接导入网站的 JSON 代码块**（格式如下，aiPins 坐标为 0–100 百分比）：',
+    schemaExample,
+  ].join('\n');
+}
+
 function buildReviewPrompt(submission) {
+  if (state.storageMode === 'local') {
+    return buildStaticAiPrompt([submission]);
+  }
   const pendingCount = state.submissions.filter((s) => !state.reviews[s.id]).length;
   if (pendingCount > 1) {
     return `我刚提交了 [${submission.cardCode}] ${submission.cardTitle}（目前共 ${pendingCount} 份待评分），帮我读一下 data/PENDING_REVIEW.md 给我评分并写回 reviews.json 吧！`;
@@ -1075,7 +1265,24 @@ function buildReviewPrompt(submission) {
 }
 
 function fillSubmittedBanner(submission) {
-  $('copyPromptText').textContent = buildReviewPrompt(submission);
+  const isLocal = state.storageMode === 'local';
+  const fullPrompt = buildReviewPrompt(submission);
+  const codeEl = $('copyPromptText');
+  codeEl.dataset.fullPrompt = fullPrompt;
+  codeEl.textContent = isLocal
+    ? `[${submission.cardCode}] ${submission.cardTitle} · 完整评分提示词已就绪（含红笔坐标、参考要点与回写 JSON 格式）`
+    : fullPrompt;
+
+  const titleEl = $('submittedPanelTitle');
+  const descEl = $('submittedPanelDesc');
+  if (titleEl) titleEl.textContent = isLocal ? '作答已保存在本机浏览器' : '作答已保存到本地工作区';
+  if (descEl) {
+    descEl.textContent = isLocal
+      ? '点右侧「复制」发给任意 AI 评分，拿到回复后点下方「导入 AI 评分」粘贴即可：'
+      : '你可以继续多抽几张一起批改，或者直接回聊天窗口发一句：';
+  }
+  $('afterSubmitImportBtn').hidden = !isLocal;
+
   const nextBtn = $('afterSubmitNextBtn');
   const nextSprintId = state.sprintIds.find((id) => !state.sprintCompletedIds.has(id) && id !== submission.cardId);
   if (nextSprintId) {
@@ -1107,25 +1314,26 @@ async function handleCritiqueSubmit(e) {
   submitBtn.disabled = true;
 
   try {
-    let res;
-    if (state.editingSubmissionId) {
-      res = await fetch(`/api/submissions/${encodeURIComponent(state.editingSubmissionId)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+    let saved;
+    if (state.storageMode === 'local') {
+      const subs = readLs(LS_KEYS.submissions, []);
+      if (state.editingSubmissionId) {
+        const idx = subs.findIndex((s) => s.id === state.editingSubmissionId);
+        if (idx === -1) throw new Error('找不到该作答记录');
+        subs[idx] = {
+          ...subs[idx],
           visualStops: state.visualStops,
           firstFocus,
           principles,
-          pins: state.pins,
+          pins: state.pins.map((p) => ({ ...p })),
           diagnosis,
           redesignPlan,
-        }),
-      });
-    } else {
-      res = await fetch('/api/submissions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+          updatedAt: new Date().toISOString(),
+        };
+        saved = subs[idx];
+      } else {
+        saved = {
+          id: makeLocalId('sub'),
           cardId: card.id,
           cardCode: card.code,
           cardTitle: card.title,
@@ -1137,7 +1345,7 @@ async function handleCritiqueSubmit(e) {
           visualStops: state.visualStops,
           firstFocus,
           principles,
-          pins: state.pins,
+          pins: state.pins.map((p) => ({ ...p })),
           diagnosis,
           redesignPlan,
           durationSec: state.elapsedSec,
@@ -1145,15 +1353,60 @@ async function handleCritiqueSubmit(e) {
           usedGuides: state.usedGuides,
           usedHint: state.usedHint,
           rubricSnapshot: card.rubric || null,
-        }),
-      });
+          submittedAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+        subs.unshift(saved);
+      }
+      writeLs(LS_KEYS.submissions, subs);
+    } else {
+      let res;
+      if (state.editingSubmissionId) {
+        res = await fetch(`./api/submissions/${encodeURIComponent(state.editingSubmissionId)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            visualStops: state.visualStops,
+            firstFocus,
+            principles,
+            pins: state.pins,
+            diagnosis,
+            redesignPlan,
+          }),
+        });
+      } else {
+        res = await fetch('./api/submissions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            cardId: card.id,
+            cardCode: card.code,
+            cardTitle: card.title,
+            cardType: card.type,
+            category: card.category,
+            categoryLabel: card.categoryLabel,
+            difficulty: card.difficulty,
+            cardContext: `${card.subtitle || ''} ｜ 任务：${card.prompt}`,
+            visualStops: state.visualStops,
+            firstFocus,
+            principles,
+            pins: state.pins,
+            diagnosis,
+            redesignPlan,
+            durationSec: state.elapsedSec,
+            usedSquint: state.usedSquint,
+            usedGuides: state.usedGuides,
+            usedHint: state.usedHint,
+            rubricSnapshot: card.rubric || null,
+          }),
+        });
+      }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '保存失败');
+      saved = data.submission;
     }
 
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '保存失败');
-
     stopTimer();
-    const saved = data.submission;
     if (state.sprintIds.includes(card.id)) {
       state.sprintCompletedIds.add(card.id);
     }
@@ -1459,8 +1712,17 @@ function renderHistoryView() {
     btn.addEventListener('click', async () => {
       if (!confirm('确定删除这条训练记录吗？')) return;
       try {
-        const res = await fetch(`/api/submissions/${encodeURIComponent(btn.dataset.delSub)}`, { method: 'DELETE' });
-        if (!res.ok) throw new Error('删除失败');
+        const subId = btn.dataset.delSub;
+        if (state.storageMode === 'local') {
+          const subs = readLs(LS_KEYS.submissions, []).filter((s) => s.id !== subId);
+          const revs = readLs(LS_KEYS.reviews, {});
+          delete revs[subId];
+          writeLs(LS_KEYS.submissions, subs);
+          writeLs(LS_KEYS.reviews, revs);
+        } else {
+          const res = await fetch(`./api/submissions/${encodeURIComponent(subId)}`, { method: 'DELETE' });
+          if (!res.ok) throw new Error('删除失败');
+        }
         showToast('已删除记录');
         await fetchState(true);
       } catch (err) {
@@ -1630,7 +1892,13 @@ function wireEvents() {
     btn.addEventListener('click', () => switchView(btn.dataset.view));
   });
 
-  $('syncBtn').addEventListener('click', () => fetchState(false));
+  $('syncBtn').addEventListener('click', () => {
+    if (state.storageMode === 'local') {
+      openImportModal();
+    } else {
+      fetchState(false);
+    }
+  });
 
   // Auto-sync when user switches back to tab after asking AI in chat
   document.addEventListener('visibilitychange', () => {
@@ -1657,10 +1925,19 @@ function wireEvents() {
     const delBtn = targetEl.closest('[data-del-custom]');
     if (delBtn) {
       e.stopPropagation();
-      if (!confirm('确定删除这张自定义截图卡片吗？（本地上传图片也会一并删除）')) return;
+      const tip = state.storageMode === 'local'
+        ? '确定删除这张自定义截图卡片吗？'
+        : '确定删除这张自定义截图卡片吗？（本地上传图片也会一并删除）';
+      if (!confirm(tip)) return;
       try {
-        const res = await fetch(`/api/custom-cards/${encodeURIComponent(delBtn.dataset.delCustom)}`, { method: 'DELETE' });
-        if (!res.ok) throw new Error('删除失败');
+        const cardId = delBtn.dataset.delCustom;
+        if (state.storageMode === 'local') {
+          const list = readLs(LS_KEYS.customCards, []).filter((c) => c.id !== cardId);
+          writeLs(LS_KEYS.customCards, list);
+        } else {
+          const res = await fetch(`./api/custom-cards/${encodeURIComponent(cardId)}`, { method: 'DELETE' });
+          if (!res.ok) throw new Error('删除失败');
+        }
         showToast('已删除自定义卡片');
         await fetchState(true);
       } catch (err) {
@@ -1805,8 +2082,16 @@ function wireEvents() {
 
   // Post-submit buttons
   $('copyPromptBtn').addEventListener('click', () => {
-    copyText($('copyPromptText').textContent, '已复制，去聊天窗口粘贴发送即可！');
+    const codeEl = $('copyPromptText');
+    const text = codeEl.dataset.fullPrompt || codeEl.textContent;
+    copyText(
+      text,
+      state.storageMode === 'local'
+        ? '已复制完整作答，发给 AI 评分后点「导入评分」粘贴即可！'
+        : '已复制，去聊天窗口粘贴发送即可！'
+    );
   });
+  $('afterSubmitImportBtn').addEventListener('click', () => openImportModal());
   $('afterSubmitNextBtn').addEventListener('click', () => {
     const nextSprintId = $('afterSubmitNextBtn').dataset.nextCardId;
     if (nextSprintId) {
@@ -1837,12 +2122,55 @@ function wireEvents() {
       showToast('目前没有待评分的记录');
       return;
     }
+    if (state.storageMode === 'local') {
+      copyText(buildStaticAiPrompt(pending), `已复制 ${pending.length} 份待评分完整提示词！`);
+      return;
+    }
     const codes = pending.map((s) => s.cardCode).join('、');
     copyText(
       `我完成了 ${pending.length} 张设计师之眼训练卡（${codes}），请读取 data/PENDING_REVIEW.md 逐张给我评分，并把结果写回 data/reviews.json！`,
       '已复制批量评分口令！'
     );
   });
+
+  $('exportBackupBtn').addEventListener('click', () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      submissions: state.submissions,
+      reviews: state.reviews,
+      customCards: state.customCards,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `designers-eye-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('已导出 JSON 备份');
+  });
+
+  // Import AI review JSON modal
+  $('closeImportBtn').addEventListener('click', closeImportModal);
+  $('cancelImportBtn').addEventListener('click', closeImportModal);
+  $('importReviewModal').addEventListener('click', (e) => {
+    if (e.target === $('importReviewModal')) closeImportModal();
+  });
+  $('pasteImportBtn').addEventListener('click', async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) {
+        $('importJsonInput').value = text;
+        showToast('已粘贴剪贴板内容');
+      } else {
+        showToast('剪贴板为空，请手动长按粘贴');
+      }
+    } catch {
+      showToast('浏览器未授权读取剪贴板，请直接长按输入框粘贴');
+      $('importJsonInput').focus();
+    }
+  });
+  $('importReviewForm').addEventListener('submit', handleImportReviewSubmit);
 
   // Upload modal
   $('openUploadBtn').addEventListener('click', openUploadModal);
@@ -1888,23 +2216,45 @@ function wireEvents() {
     const saveBtn = $('saveUploadBtn');
     saveBtn.disabled = true;
     try {
-      const res = await fetch('/api/custom-cards', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      let createdCard;
+      if (state.storageMode === 'local') {
+        const compressed = await compressImageDataUrl(state.uploadDataUrl);
+        const list = readLs(LS_KEYS.customCards, []);
+        const id = makeLocalId('custom');
+        createdCard = {
+          id,
+          code: `U-${String(list.length + 1).padStart(2, '0')}`,
+          type: 'custom',
           title,
-          category: $('customCatSelect').value,
           subtitle: $('customSubInput').value.trim() || '日常捕获的设计样本',
-          prompt: $('customPromptInput').value.trim() || undefined,
-          imageDataUrl: state.uploadDataUrl,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || '创建失败');
+          category: $('customCatSelect').value,
+          difficulty: '实战',
+          prompt: $('customPromptInput').value.trim() || '眯眼看 3 秒：你的视线停顿了几次？用红笔标出最影响阅读或美感的地方，并写出改稿思路。',
+          imageUrl: compressed,
+          createdAt: new Date().toISOString(),
+        };
+        list.unshift(createdCard);
+        writeLs(LS_KEYS.customCards, list);
+      } else {
+        const res = await fetch('./api/custom-cards', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title,
+            category: $('customCatSelect').value,
+            subtitle: $('customSubInput').value.trim() || '日常捕获的设计样本',
+            prompt: $('customPromptInput').value.trim() || undefined,
+            imageDataUrl: state.uploadDataUrl,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '创建失败');
+        createdCard = data.card;
+      }
       closeUploadModal();
       await fetchState(true);
       showToast('截图训练卡已创建！');
-      openCardInStudio(data.card.id);
+      openCardInStudio(createdCard.id);
     } catch (err) {
       showToast(err.message);
     } finally {
@@ -1914,6 +2264,10 @@ function wireEvents() {
 
   // Keyboard shortcuts
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('importReviewModal').hidden) {
+      closeImportModal();
+      return;
+    }
     if (e.key === 'Escape' && !$('uploadModal').hidden) {
       closeUploadModal();
       return;
@@ -1940,6 +2294,210 @@ function wireEvents() {
       renderCompareUI();
     }
   });
+}
+
+// ==================== IMPORT AI REVIEW JSON ====================
+function openImportModal() {
+  $('importJsonInput').value = '';
+  $('importReviewModal').hidden = false;
+  setTimeout(() => $('importJsonInput').focus(), 40);
+}
+
+function closeImportModal() {
+  $('importReviewModal').hidden = true;
+}
+
+function tryExtractJsonValues(raw) {
+  const candidates = [];
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return candidates;
+
+  // 1. Prefer fenced ```json ... ``` blocks
+  for (const m of trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
+    const inner = m[1].trim();
+    if (inner) candidates.push(inner);
+  }
+  // 2. Whole string
+  candidates.push(trimmed);
+  // 3. Outermost {...} or [...]
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    candidates.push(trimmed.slice(firstBrace, lastBrace + 1));
+  }
+  const firstBracket = trimmed.indexOf('[');
+  const lastBracket = trimmed.lastIndexOf(']');
+  if (firstBracket !== -1 && lastBracket > firstBracket) {
+    candidates.push(trimmed.slice(firstBracket, lastBracket + 1));
+  }
+
+  const parsed = [];
+  const seen = new Set();
+  for (const c of candidates) {
+    if (seen.has(c)) continue;
+    seen.add(c);
+    try {
+      parsed.push(JSON.parse(c));
+    } catch {}
+  }
+  return parsed;
+}
+
+function normalizeReview(obj, fallbackSubId = '') {
+  if (!obj || typeof obj !== 'object') return null;
+  const scoreNum = Number(obj.score);
+  if (!Number.isFinite(scoreNum)) return null;
+  const score = Math.max(0, Math.min(100, Math.round(scoreNum)));
+  const submissionId = String(obj.submissionId || fallbackSubId || '').trim();
+  if (!submissionId) return null;
+  const rank = ['S', 'A', 'B', 'C'].includes(obj.rank)
+    ? obj.rank
+    : (score >= 90 ? 'S' : score >= 80 ? 'A' : score >= 65 ? 'B' : 'C');
+  const dims = {};
+  if (obj.dimensions && typeof obj.dimensions === 'object') {
+    for (const d of DIM_META) {
+      const v = Number(obj.dimensions[d.key]);
+      dims[d.key] = Number.isFinite(v) ? Math.max(0, Math.min(20, Math.round(v))) : 0;
+    }
+  }
+  const aiPins = Array.isArray(obj.aiPins)
+    ? obj.aiPins.slice(0, 12).map((p) => ({
+        x: Math.max(0, Math.min(100, Number(p.x) || 0)),
+        y: Math.max(0, Math.min(100, Number(p.y) || 0)),
+        note: String(p.note || '').slice(0, 400),
+      }))
+    : [];
+  return {
+    submissionId,
+    score,
+    rank,
+    verdict: String(obj.verdict || '').slice(0, 800),
+    dimensions: dims,
+    strengths: Array.isArray(obj.strengths) ? obj.strengths.map((x) => String(x)).filter(Boolean) : [],
+    missed: Array.isArray(obj.missed) ? obj.missed.map((x) => String(x)).filter(Boolean) : [],
+    tip: String(obj.tip || '').slice(0, 800),
+    aiPins,
+    reviewedAt: obj.reviewedAt || new Date().toISOString(),
+  };
+}
+
+function collectReviewsFromParsed(val) {
+  const results = [];
+  if (!val || typeof val !== 'object') return results;
+
+  // Full backup format { submissions, reviews, customCards }
+  if (Array.isArray(val.submissions) && val.reviews && typeof val.reviews === 'object') {
+    return { isFullBackup: true, data: val };
+  }
+
+  const pending = state.submissions.filter((s) => !state.reviews[s.id]);
+  const singleFallbackId = state.viewingSubmissionId && !state.reviews[state.viewingSubmissionId]
+    ? state.viewingSubmissionId
+    : (pending.length === 1 ? pending[0].id : '');
+
+  if (Array.isArray(val)) {
+    for (const item of val) {
+      const n = normalizeReview(item);
+      if (n) results.push(n);
+    }
+    return results;
+  }
+
+  if (Number.isFinite(Number(val.score))) {
+    const n = normalizeReview(val, singleFallbackId);
+    if (n) results.push(n);
+    return results;
+  }
+
+  // Map keyed by submissionId: { "sub-...": { score, ... } }
+  for (const [k, v] of Object.entries(val)) {
+    if (v && typeof v === 'object' && Number.isFinite(Number(v.score))) {
+      const n = normalizeReview(v, k);
+      if (n) results.push(n);
+    }
+  }
+  return results;
+}
+
+async function handleImportReviewSubmit(e) {
+  e.preventDefault();
+  const raw = $('importJsonInput').value.trim();
+  if (!raw) {
+    showToast('请先粘贴 AI 返回的评分内容或 JSON');
+    return;
+  }
+
+  const parsedList = tryExtractJsonValues(raw);
+  if (parsedList.length === 0) {
+    showToast('未识别到有效的 JSON，请确认已复制完整代码块');
+    return;
+  }
+
+  let imported = [];
+  for (const val of parsedList) {
+    const res = collectReviewsFromParsed(val);
+    if (res && res.isFullBackup) {
+      const b = res.data;
+      if (state.storageMode === 'local') {
+        const curSubs = readLs(LS_KEYS.submissions, []);
+        const subMap = new Map(curSubs.map((s) => [s.id, s]));
+        for (const s of b.submissions) {
+          if (s?.id) subMap.set(s.id, s);
+        }
+        const curRevs = readLs(LS_KEYS.reviews, {});
+        const curCards = readLs(LS_KEYS.customCards, []);
+        const cardMap = new Map(curCards.map((c) => [c.id, c]));
+        for (const c of (Array.isArray(b.customCards) ? b.customCards : [])) {
+          if (c?.id) cardMap.set(c.id, c);
+        }
+        writeLs(LS_KEYS.submissions, [...subMap.values()].sort((a, b2) => new Date(b2.submittedAt) - new Date(a.submittedAt)));
+        writeLs(LS_KEYS.reviews, { ...curRevs, ...b.reviews });
+        writeLs(LS_KEYS.customCards, [...cardMap.values()]);
+        closeImportModal();
+        loadLocalState(true);
+        showToast(`已合并恢复备份（${b.submissions.length} 条记录）`);
+        return;
+      }
+    }
+    if (Array.isArray(res) && res.length > 0) {
+      imported = res;
+      break;
+    }
+  }
+
+  if (imported.length === 0) {
+    showToast('解析到了 JSON，但缺少 score 或 submissionId 字段');
+    return;
+  }
+
+  try {
+    if (state.storageMode === 'local') {
+      const revs = readLs(LS_KEYS.reviews, {});
+      for (const r of imported) revs[r.submissionId] = r;
+      writeLs(LS_KEYS.reviews, revs);
+      loadLocalState(true);
+    } else {
+      for (const r of imported) {
+        const res = await fetch('./api/reviews', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(r),
+        });
+        if (!res.ok) throw new Error('写入评分失败');
+      }
+      await fetchState(true);
+    }
+    closeImportModal();
+    showToast(`成功导入 ${imported.length} 份 AI 评分！`);
+    if (state.view === 'studio' && state.viewingSubmissionId && state.reviews[state.viewingSubmissionId]) {
+      renderStudioReviewPanel();
+      renderPinsLayer();
+    } else if (state.view !== 'history') {
+      switchView('history');
+    }
+  } catch (err) {
+    showToast(err.message || '导入失败');
+  }
 }
 
 // ==================== INIT ====================
