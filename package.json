@@ -1,0 +1,11 @@
+{
+  "name": "designers-eye-trainer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "《写给大家看的设计书》设计师之眼抽卡训练与 AI 评分工作台",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "sync": "node server.mjs --sync-only"
+  }
+}

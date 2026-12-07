@@ -1,0 +1,10 @@
+.DS_Store
+node_modules/
+
+# Runtime logs, PID & temp files
+data/server.log
+data/server.pid
+data/*.tmp
+
+# User-uploaded local screenshots (keep out of git by default)
+data/uploads/*
