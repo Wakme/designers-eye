@@ -1,4 +1,4 @@
-import { BUILTIN_CARDS, CATEGORIES, PRINCIPLES, getCategoryMeta, getPrincipleMeta } from './cards.js?v=5';
+import { BUILTIN_CARDS, CATEGORIES, PRINCIPLES, getCategoryMeta, getPrincipleMeta } from './cards.js?v=6';
 
 const LS_KEYS = {
   submissions: 'designers_eye_v1_submissions',
@@ -26,7 +26,8 @@ const DIM_META = [
 
 const state = {
   view: 'deck',
-  storageMode: 'server', // 'server' (Node backend) | 'local' (static browser localStorage)
+  storageMode: 'server', // 'server' (Node or Cloudflare D1 backend) | 'local' (static browser localStorage)
+  backendType: 'local-node', // 'local-node' | 'cloudflare-d1'
   submissions: [],
   reviews: {},
   customCards: [],
@@ -238,8 +239,20 @@ function compressImageDataUrl(dataUrl, maxDim = 1280, quality = 0.84) {
   });
 }
 
+function isCloudBackend() {
+  return state.storageMode === 'server' && state.backendType === 'cloudflare-d1';
+}
+
+async function compressForCloud(dataUrl) {
+  let out = await compressImageDataUrl(dataUrl, 1280, 0.82);
+  if (out.length > 850_000) out = await compressImageDataUrl(out, 960, 0.72);
+  if (out.length > 850_000) out = await compressImageDataUrl(out, 760, 0.62);
+  return out;
+}
+
 function applyStorageModeUI() {
   const isLocal = state.storageMode === 'local';
+  const isCloud = isCloudBackend();
   const syncBtn = $('syncBtn');
   const syncLabel = $('syncBtnLabel');
   const syncDot = $('syncDot');
@@ -248,33 +261,43 @@ function applyStorageModeUI() {
   if (syncBtn) {
     syncBtn.title = isLocal
       ? '粘贴 AI 返回的评分 JSON 写入评分册'
-      : '从本地 data/reviews.json 拉取最新评分';
+      : isCloud
+        ? '从云端数据库（Cloudflare D1）拉取最新评分'
+        : '从本地 data/reviews.json 拉取最新评分';
   }
 
   const heroDesc = $('heroDesc');
   if (heroDesc && isLocal) {
     heroDesc.innerHTML = '用<strong>眯眼模糊</strong>数视觉停顿，拖<strong>参考线</strong>查隐形对齐轴，拿<strong>红笔打点</strong>写下诊断与改稿方案。记录保存在本机浏览器，提交后一键复制给任意 AI 评分，再点右上角<strong>「导入评分」</strong>即可生成雷达图与蓝笔批注。';
+  } else if (heroDesc && isCloud) {
+    heroDesc.innerHTML = '用<strong>眯眼模糊</strong>数视觉停顿，拖<strong>参考线</strong>查隐形对齐轴，拿<strong>红笔打点</strong>写下诊断与改稿方案。记录实时同步到<strong>云端数据库</strong>，手机与电脑随时互通，回聊天说一句「给我评分」即可收到逐项打分与蓝笔批注。';
   }
 
   const saveNote = $('saveNoteText');
   if (saveNote) {
     saveNote.innerHTML = isLocal
       ? '保存在本机浏览器，提交后解锁对照稿并复制给 AI 评分。'
-      : '自动写入 <code>data/PENDING_REVIEW.md</code>，提交解锁对照稿。';
+      : isCloud
+        ? '自动同步至云端（Cloudflare D1），手机与电脑互通，提交解锁对照稿。'
+        : '自动写入 <code>data/PENDING_REVIEW.md</code>，提交解锁对照稿。';
   }
 
   const workflowTip = $('workflowTip');
   if (workflowTip) {
     workflowTip.innerHTML = isLocal
       ? '<strong>在线评分闭环：</strong>提交作答 → 一键复制完整作答给 AI → AI 输出评分 JSON → 点右上角「导入评分」粘贴 → 立即生成分数、雷达图与蓝笔标注。'
-      : '<strong>评分闭环：</strong>提交作答 → 写入 <code>data/PENDING_REVIEW.md</code> → 聊天说「给我评分」→ AI 回写 <code>data/reviews.json</code> → 切回本页自动显示分数与蓝笔标注。';
+      : isCloud
+        ? '<strong>云端评分闭环：</strong>随时在手机或电脑提交作答（自动写入云端 D1）→ 回聊天说「给我评分」→ AI 拉取并回写评分 → 点右上角「刷新评分」立即查看分数与蓝笔标注。'
+        : '<strong>评分闭环：</strong>提交作答 → 写入 <code>data/PENDING_REVIEW.md</code> → 聊天说「给我评分」→ AI 回写 <code>data/reviews.json</code> → 切回本页自动显示分数与蓝笔标注。';
   }
 
   const uploadNote = $('uploadStorageNote');
   if (uploadNote) {
     uploadNote.innerHTML = isLocal
       ? '支持 PNG / JPG / WebP，压缩后保存在本机浏览器存储中（请 AI 评分时记得顺手把原图一并发过去）'
-      : '支持 PNG / JPG / WebP，原图会保存在 <code>data/uploads/</code> 供 AI 直接看图评分';
+      : isCloud
+        ? '支持 PNG / JPG / WebP，自动压缩后保存到云端（D1），AI 同步后即可直接看图评分'
+        : '支持 PNG / JPG / WebP，原图会保存在 <code>data/uploads/</code> 供 AI 直接看图评分';
   }
 
   const batchBtn = $('copyBatchPromptBtn');
@@ -331,6 +354,7 @@ async function fetchState(silent = false) {
       throw Object.assign(new Error('STATIC_FALLBACK'), { isStaticFallback: true });
     }
     const data = await res.json();
+    state.backendType = data.meta?.backend || 'local-node';
     const nextSubs = Array.isArray(data.submissions) ? data.submissions : [];
     const nextReviews = data.reviews && typeof data.reviews === 'object' ? data.reviews : {};
     const nextCustom = Array.isArray(data.customCards) ? data.customCards : [];
@@ -1258,6 +1282,12 @@ function buildReviewPrompt(submission) {
     return buildStaticAiPrompt([submission]);
   }
   const pendingCount = state.submissions.filter((s) => !state.reviews[s.id]).length;
+  if (isCloudBackend()) {
+    if (pendingCount > 1) {
+      return `我刚在云端提交了 [${submission.cardCode}] ${submission.cardTitle}（目前共 ${pendingCount} 份待评分），帮我同步拉取云端作答给我评分并回写吧！`;
+    }
+    return `我刚在云端提交了 [${submission.cardCode}] ${submission.cardTitle} 的设计师之眼训练，帮我同步云端评分并写回网站吧！`;
+  }
   if (pendingCount > 1) {
     return `我刚提交了 [${submission.cardCode}] ${submission.cardTitle}（目前共 ${pendingCount} 份待评分），帮我读一下 data/PENDING_REVIEW.md 给我评分并写回 reviews.json 吧！`;
   }
@@ -1266,6 +1296,7 @@ function buildReviewPrompt(submission) {
 
 function fillSubmittedBanner(submission) {
   const isLocal = state.storageMode === 'local';
+  const isCloud = isCloudBackend();
   const fullPrompt = buildReviewPrompt(submission);
   const codeEl = $('copyPromptText');
   codeEl.dataset.fullPrompt = fullPrompt;
@@ -1275,7 +1306,13 @@ function fillSubmittedBanner(submission) {
 
   const titleEl = $('submittedPanelTitle');
   const descEl = $('submittedPanelDesc');
-  if (titleEl) titleEl.textContent = isLocal ? '作答已保存在本机浏览器' : '作答已保存到本地工作区';
+  if (titleEl) {
+    titleEl.textContent = isLocal
+      ? '作答已保存在本机浏览器'
+      : isCloud
+        ? '作答已同步到云端'
+        : '作答已保存到本地工作区';
+  }
   if (descEl) {
     descEl.textContent = isLocal
       ? '点右侧「复制」发给任意 AI 评分，拿到回复后点下方「导入 AI 评分」粘贴即可：'
@@ -2127,10 +2164,10 @@ function wireEvents() {
       return;
     }
     const codes = pending.map((s) => s.cardCode).join('、');
-    copyText(
-      `我完成了 ${pending.length} 张设计师之眼训练卡（${codes}），请读取 data/PENDING_REVIEW.md 逐张给我评分，并把结果写回 data/reviews.json！`,
-      '已复制批量评分口令！'
-    );
+    const promptText = isCloudBackend()
+      ? `我在云端完成了 ${pending.length} 张设计师之眼训练卡（${codes}），请帮我同步云端作答逐张评分，并写回云端！`
+      : `我完成了 ${pending.length} 张设计师之眼训练卡（${codes}），请读取 data/PENDING_REVIEW.md 逐张给我评分，并把结果写回 data/reviews.json！`;
+    copyText(promptText, '已复制批量评分口令！');
   });
 
   $('exportBackupBtn').addEventListener('click', () => {
@@ -2236,6 +2273,9 @@ function wireEvents() {
         list.unshift(createdCard);
         writeLs(LS_KEYS.customCards, list);
       } else {
+        const payloadImage = isCloudBackend()
+          ? await compressForCloud(state.uploadDataUrl)
+          : state.uploadDataUrl;
         const res = await fetch('./api/custom-cards', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2244,7 +2284,7 @@ function wireEvents() {
             category: $('customCatSelect').value,
             subtitle: $('customSubInput').value.trim() || '日常捕获的设计样本',
             prompt: $('customPromptInput').value.trim() || undefined,
-            imageDataUrl: state.uploadDataUrl,
+            imageDataUrl: payloadImage,
           }),
         });
         const data = await res.json();

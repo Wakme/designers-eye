@@ -2,7 +2,8 @@
 
 当用户在聊天中说「帮我评分」「读一下我刚做的卡片」时，按以下流程完成评分与回写：
 
-## 1. 读取待评分记录
+## 1. 同步并读取待评分记录
+- **云端版（`https://tuoli.me/designers-eye/`，Cloudflare D1）**：如果工作区根目录存在 `.env.local`，**先运行 `npm run cloud:pull`** 从云端拉取最新作答、已有评分和自定义截图（自动落盘到 `data/submissions.json`、`data/reviews.json`、`data/uploads/` 并生成 `data/PENDING_REVIEW.md`）。
 - 直接读取 `data/PENDING_REVIEW.md`（自动汇总了所有未评分的 `submissions`，包含用户填写的视线停顿次数、第一眼落点、原则勾选、红笔标注坐标 `(x%, y%)`、问题诊断、改稿方案，以及内置参考要点）。
 - 如果某条记录是**用户上传的截图卡**（`cardType: custom`），请使用 `read_file` 打开 `截图绝对路径` 亲自看图诊断。
 
@@ -53,4 +54,6 @@
 }
 ```
 
-写完后运行 `npm run sync`（或用户在页面点击「刷新评分」/ 切回浏览器标签页）即可自动刷新 `data/PENDING_REVIEW.md` 并在网站中展示评分卡片与蓝笔标注点。
+写完后：
+- **本地版**：运行 `npm run sync` 刷新 `data/PENDING_REVIEW.md`（用户在页面切回标签页或点「刷新评分」即可看到）。
+- **云端版（存在 `.env.local` 时）**：运行 **`npm run cloud:push`** 把最新评分批量写回 Cloudflare D1（会自动顺带刷新本地 `data/PENDING_REVIEW.md`），用户在手机或电脑打开 `https://tuoli.me/designers-eye/` 点「刷新评分」立即看到分数、雷达图与蓝笔标注。

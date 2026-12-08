@@ -3,3 +3,5 @@ node_modules/
 
 # Local runtime & personal training data (auto-created by `npm start`)
 data/
+.env.local
+.env*.local

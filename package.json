@@ -6,6 +6,9 @@
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
-    "sync": "node server.mjs --sync-only"
+    "sync": "node server.mjs --sync-only",
+    "cloud:pull": "node scripts/cloud-sync.mjs pull",
+    "cloud:push": "node scripts/cloud-sync.mjs push",
+    "cloud:status": "node scripts/cloud-sync.mjs status"
   }
 }
